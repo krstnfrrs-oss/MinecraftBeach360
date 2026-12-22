@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Minecraft Beach — 360° Look Around</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #000; height: 100%; }
+  #hud {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    font-family: "Segoe UI", monospace, sans-serif; color: #fff;
+    background: rgba(0,0,0,0.45); padding: 8px 16px; border-radius: 6px;
+    font-size: 14px; user-select: none; pointer-events: none; text-align: center;
+  }
+  canvas { display: block; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+</style>
+</head>
+<body>
+<div id="hud">🐢 Drag (or arrow keys) to look around — you can't move from your spot</div>
+<script type="module">
+import * as THREE from './vendor/three.module.js';
+
+// ---------- Renderer / Scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+const SKY = 0x79a6ff;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(SKY);
+scene.fog = new THREE.Fog(SKY, 40, 110);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 300);
+
+// ---------- Lights ----------
+const sunLight = new THREE.DirectionalLight(0xfff2cc, 1.15);
+sunLight.position.set(40, 60, 20);
+scene.add(sunLight);
+scene.add(new THREE.AmbientLight(0xbfd4ff, 0.55));
+
+// ---------- Voxel helper (instanced boxes with per-block color) ----------
+const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+function makeBlocks(cells) { // cells: [{x,y,z,color(THREE.Color)}]
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: false });
+  const mesh = new THREE.InstancedMesh(boxGeo, mat, cells.length);
+  const m = new THREE.Matrix4();
+  cells.forEach((c, i) => {
+    m.setPosition(c.x + 0.5, c.y + 0.5, c.z + 0.5);
+    mesh.setMatrixAt(i, m);
+    mesh.setColorAt(i, c.color);
+  });
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  scene.add(mesh);
+  return mesh;
+}
+function vary(base, amt) { // slight per-block brightness jitter, Minecraft-style
+  const c = base.clone();
+  const f = 1 + (Math.random() - 0.5) * amt;
+  c.r = Math.min(1, c.r * f); c.g = Math.min(1, c.g * f); c.b = Math.min(1, c.b * f);
+  return c;
+}
+
+// ---------- Beach terrain ----------
+const SAND = new THREE.Color(0xe7d8a0), WET_SAND = new THREE.Color(0xcfc08a);
+const WATER = new THREE.Color(0x3d63c9), DEEP = new THREE.Color(0x2a4bb0);
+const SIZE = 72, HALF = SIZE / 2;
+
+// height map: land on -z side sloping into ocean on +z side, with wavy shoreline
+const cells = [];
+for (let x = 0; x < SIZE; x++) {
+  for (let z = 0; z < SIZE; z++) {
+    const shore = Math.sin(x * 0.35) * 2.2 + Math.sin(x * 0.11 + 2) * 3.5;
+    const d = (z - HALF) - shore;            // >0 = water, <0 = land
+    let h, color;
+    if (d > 1)       { h = -1 - Math.min(6, d * 0.35); color = vary(DEEP, 0.08); }
+    else if (d > -1) { h = -0.5;                      color = vary(WATER, 0.10); }
+    else if (d > -4) { h = 0;                          color = vary(WET_SAND, 0.06); }
+    else {
+      h = Math.floor(Math.min(4, 1 - d * 0.06) );       // gentle dunes inland
+      color = vary(SAND, 0.07);
+    }
+    // sand blocks down to bedrock for cliff faces at the water edge
+    for (let y = h; y >= -4; y--) {
+      cells.push({ x: x - HALF, y, z: z - HALF, color: (y === h ? color : vary(WET_SAND, 0.05)) });
+    }
+  }
+}
+makeBlocks(cells);
+
+// ---------- Water surface (flat blue blocks at y=0, slightly inset look via color) ----------
+const wcells = [];
+for (let x = 0; x < SIZE; x++) for (let z = 0; z < SIZE; z++) {
+  const shore = Math.sin(x * 0.35) * 2.2 + Math.sin(x * 0.11 + 2) * 3.5;
+  if ((z - HALF) - shore > -1) wcells.push({ x: x - HALF, y: -0.49, z: z - HALF,
+    color: vary(new THREE.Color(0x3f6fe0), 0.12) });
+}
+makeBlocks(wcells);
+
+// ---------- Minecraft turtle (blocky, on the wet sand) ----------
+function block(x, y, z, hex, jitter = 0.06) {
+  cells.length = 0;
+  cells.push({ x, y, z, color: vary(new THREE.Color(hex), jitter) });
+}
+const turtle = new THREE.Group();
+{
+  const tcells = [];
+  const push = (x, y, z, hex) => tcells.push({ x, y, z, color: vary(new THREE.Color(hex), 0.08) });
+  // shell: 3x2 slab
+  for (let i = -1; i <= 1; i++) for (let k = -1; k <= 1; k++)
+    push(i, 0, k, 0x4a8f3c);                       // bright green shell
+  for (let i = -1; i <= 1; i++) for (let k = -1; k <= 1; k++)
+    push(i, -1, k, 0x2f6328);                        // dark underside
+  push(0, 0, -2, 0x6fbf4f);                           // head
+  push(0, 0, -3, 0x83d163);                             // snout
+  push(-1, -1, -2, 0x6fbf4f); push(1, -1, -2, 0x6fbf4f); // front flippers
+  push(-1, -1, 1, 0x6fbf4f); push(1, -1, 1, 0x6fbf4f);   // back flippers
+  push(0, -1, 2, 0x6fbf4f);                                    // tail
+  const tm = makeBlocks(tcells);
+  turtle.add(tm);
+  turtle.position.set(-3, 0.5, 6);   // sitting on the wet sand
+  turtle.rotation.y = 0.6;
+}
+
+// ---------- Palm trees ----------
+const pcells = [];
+function palm(px, pz, height) {
+  const base = 1;
+  for (let y = 0; y < height; y++)
+    pcells.push({ x: px, y: base + y, z: pz, color: vary(new THREE.Color(0x6b4a2a), 0.1) });
+  const top = base + height;
+  // leaf blocks (big blocky cross)
+  const LEAF = 0x3e7f2e;
+  for (let i = -2; i <= 2; i++) { pcells.push({ x: px + i, y: top, z: pz, color: vary(new THREE.Color(LEAF), .1) });
+                                   pcells.push({ x: px, y: top, z: pz + i, color: vary(new THREE.Color(LEAF), .1) }); }
+  pcells.push({ x: px, y: top + 1, z: pz, color: vary(new THREE.Color(0x4f9e3a), .1) });
+  pcells.push({ x: px - 1, y: top - 1, z: pz, color: vary(new THREE.Color(LEAF), .1) });
+  pcells.push({ x: px + 1, y: top - 1, z: pz, color: vary(new THREE.Color(LEAF), .1) });
+  pcells.push({ x: px, y: top - 1, z: pz - 1, color: vary(new THREE.Color(LEAF), .1) });
+  pcells.push({ x: px, y: top - 1, z: pz + 1, color: vary(new THREE.Color(LEAF), .1) });
+}
+palm(-6, -6, 5); palm(4, -9, 6); palm(-12, -3, 4); palm(9, -4, 5);
+makeBlocks(pcells);
+
+// ---------- Minecraft sun + boxy clouds ----------
+const sunMesh = new THREE.Mesh(new THREE.PlaneGeometry(14, 14),
+  new THREE.MeshBasicMaterial({ color: 0xfff9c4, fog: false }));
+sunMesh.position.set(55, 55, -70); sunMesh.lookAt(0, 5, 0); scene.add(sunMesh);
+
+const ccells = [];
+const CLOUD = new THREE.Color(0xffffff);
+for (let c = 0; c < 14; c++) {
+  const cx = (Math.random() - 0.5) * 160, cz = (Math.random() - 0.5) * 160, cy = 38 + Math.random() * 10;
+  const w = 3 + Math.floor(Math.random() * 5), d = 2 + Math.floor(Math.random() * 3);
+  for (let i = 0; i < w; i++) for (let k = 0; k < d; k++)
+    ccells.push({ x: cx + i, y: cy, z: cz + k, color: vary(CLOUD, 0.03) });
+}
+makeBlocks(ccells);
+
+// ---------- Look-around-only controls ----------
+let yaw = Math.PI, pitch = -0.05;         // start facing the ocean + turtle
+const PITCH_LIMIT = Math.PI / 2 - 0.01;
+camera.position.set(0, 2.5, -4);           // fixed spot on the sand — no movement
+
+function updateCamera() {
+  pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, pitch));
+  const dir = new THREE.Vector3(
+    Math.sin(yaw) * Math.cos(pitch),
+    Math.sin(pitch),
+    Math.cos(yaw) * Math.cos(pitch)
+  );
+  camera.lookAt(camera.position.clone().add(dir));
+}
+
+let dragging = false, px = 0, py = 0;
+addEventListener('pointerdown', e => { dragging = true; px = e.clientX; py = e.clientY; });
+addEventListener('pointerup',   () => dragging = false);
+addEventListener('pointermove', e => {
+  if (!dragging) return;
+  yaw   -= (e.clientX - px) * 0.0035;
+  pitch += (e.clientY - py) * 0.0035;
+  px = e.clientX; py = e.clientY;
+});
+addEventListener('wheel', e => { // zoom = FOV only, still no movement
+  camera.fov = Math.max(30, Math.min(95, camera.fov + e.deltaY * 0.03));
+  camera.updateProjectionMatrix();
+});
+const keys = {};
+addEventListener('keydown', e => keys[e.key] = true);
+addEventListener('keyup',   e => keys[e.key] = false);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- Gentle water shimmer ----------
+const clock = new THREE.Clock();
+(function animate() {
+  requestAnimationFrame(animate);
+  const t = clock.getElapsedTime();
+  if (keys['ArrowLeft'])  yaw += 0.03;
+  if (keys['ArrowRight']) yaw -= 0.03;
+  if (keys['ArrowUp'])    pitch += 0.02;
+  if (keys['ArrowDown'])  pitch -= 0.02;
+  updateCamera();
+  renderer.render(scene, camera);
+})();
+</script>
+</body>
+</html>
